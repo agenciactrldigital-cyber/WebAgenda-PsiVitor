@@ -1,7 +1,0 @@
-User-agent: *
-Allow: /
-Disallow: /admin
-Disallow: /paciente
-Disallow: /cadastro
-Disallow: /concluir-agendamento
-Sitemap: https://web-agenda-psi-vitor.vercel.app/sitemap.xml
