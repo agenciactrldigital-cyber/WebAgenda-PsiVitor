@@ -116,6 +116,7 @@ export function BookingCompletionPage({
         notes,
       });
 
+      (window as any).fbq?.('track', 'Schedule');
       setConfirmedBooking({
         id: created.id,
         date: created.date,
@@ -201,6 +202,7 @@ export function BookingCompletionPage({
             </button>
             <a
               href={buildPatientWhatsAppUrl(confirmedBooking, sessionDuration, clinicSettings)}
+              onClick={() => (window as any).fbq?.('track', 'Contact')}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-lg border border-[#2F5243] bg-[#FFFDF9] px-5 py-2.5 text-sm font-medium text-[#2F5243] hover:bg-[#E9EFEA]/60 transition-colors"

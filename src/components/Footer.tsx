@@ -36,6 +36,7 @@ export function Footer({ clinicSettings, onOpenAdmin }: FooterProps) {
           )}
           <a
             href={`https://wa.me/${whatsappPhone}`}
+            onClick={() => (window as any).fbq?.('track', 'Contact')}
             target="_blank"
             rel="noopener noreferrer"
             className="hover:text-[#2C241E] transition-colors"
