@@ -2,8 +2,9 @@ import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   sendEmailVerification,
+  getRedirectResult,
   signInWithEmailAndPassword,
-  signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
 } from 'firebase/auth';
@@ -35,6 +36,14 @@ export function isAuthorizedPsychologist(user) {
 
 export function formatAuthError(error) {
   const code = error?.code || '';
+  const message = String(error?.message || '');
+  // Extensões/bloqueadores podem sobrescrever window.open e quebrar o popup
+  // do Firebase ("window.open is not a function"). O login com Google usa
+  // redirecionamento, que não depende de window.open; se esse erro antigo
+  // aparecer de algum cache, mostramos uma orientação clara.
+  if (message.includes('window.open is not a function')) {
+    return 'O navegador bloqueou a janela de login do Google. Atualize a página e tente novamente, ou entre com e-mail e senha.';
+  }
   switch (code) {
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
@@ -70,11 +79,23 @@ export async function loginWithEmail(email, password) {
   return credential.user;
 }
 
+// Login com Google por redirecionamento (sem popup): signInWithPopup depende
+// de window.open, que extensões/bloqueadores podem sobrescrever e gerar
+// "window.open is not a function". O redirect volta para a mesma rota
+// (/admin, /paciente etc.) e o onAuthStateChanged conclui a entrada;
+// a autorização do psicólogo é conferida no App e em processGoogleRedirectResult.
 export async function loginWithGoogle() {
-  const credential = await signInWithPopup(auth, googleProvider);
+  await signInWithRedirect(auth, googleProvider);
+  return null;
+}
+
+export async function processGoogleRedirectResult() {
+  const credential = await getRedirectResult(auth);
+  if (!credential) return null;
   if (!isAuthorizedPsychologist(credential.user)) {
-    await signOut(auth);
-    throw new Error('Esta conta Google não está na lista de e-mails autorizados do psicólogo.');
+    // Não desloga aqui: a mesma sessão pode ser de paciente. O App mostra o
+    // aviso de conta não autorizada na rota /admin.
+    return credential.user;
   }
   return credential.user;
 }
@@ -96,8 +117,8 @@ export async function loginPatientWithEmail(email, password) {
 }
 
 export async function loginPatientWithGoogle() {
-  const credential = await signInWithPopup(auth, googleProvider);
-  return credential.user;
+  await signInWithRedirect(auth, googleProvider);
+  return null;
 }
 
 export async function logoutPsychologist() {
