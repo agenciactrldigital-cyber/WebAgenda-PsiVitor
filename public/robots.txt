@@ -4,4 +4,4 @@ Disallow: /admin
 Disallow: /paciente
 Disallow: /cadastro
 Disallow: /concluir-agendamento
-Sitemap: https://web-agenda-psi-vitor.vercel.app/sitemap.xml
+Sitemap: https://psicologovitorgomes.vercel.app/sitemap.xml
