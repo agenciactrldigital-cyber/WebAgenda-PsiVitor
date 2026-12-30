@@ -25,7 +25,12 @@ import {
   subscribePatientProfile,
   subscribeSlotHolds,
 } from './services/agendaService';
-import { isAuthorizedPsychologist, subscribeToAuthChanges } from './services/authService';
+import {
+  formatAuthError,
+  isAuthorizedPsychologist,
+  processGoogleRedirectResult,
+  subscribeToAuthChanges,
+} from './services/authService';
 import type {
   AvailabilityConfig,
   ClinicSettings,
@@ -65,6 +70,7 @@ export default function App() {
   const [groups, setGroups] = useState<GroupItem[]>(DEFAULT_GROUPS);
 
   const [authReady, setAuthReady] = useState(false);
+  const [redirectAuthError, setRedirectAuthError] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [patientProfile, setPatientProfile] = useState<PatientProfile | null>(null);
   const [loadingPatientProfile, setLoadingPatientProfile] = useState(false);
@@ -108,6 +114,11 @@ export default function App() {
 
     const unsubGroups = subscribeGroups((list: GroupItem[]) => {
       setGroups(list.length > 0 ? list : DEFAULT_GROUPS);
+    });
+
+    // Conclui o login com Google por redirecionamento e expõe erros do retorno.
+    processGoogleRedirectResult().catch((err) => {
+      setRedirectAuthError(formatAuthError(err));
     });
 
     const unsubAuth = subscribeToAuthChanges((user: User | null) => {
@@ -220,7 +231,7 @@ export default function App() {
     const adminAuthError =
       currentUser && !isAuthorizedPsychologist(currentUser)
         ? 'A conta conectada não está autorizada para gerenciar a agenda do psicólogo.'
-        : null;
+        : redirectAuthError;
 
     if (!authorizedAdmin) {
       return (

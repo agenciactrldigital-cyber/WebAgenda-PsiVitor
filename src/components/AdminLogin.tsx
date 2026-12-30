@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { ArrowLeft, Lock, Mail } from 'lucide-react';
 import {
   formatAuthError,
@@ -18,6 +18,10 @@ export function AdminLogin({ onBackToPublic, initialError = null }: AdminLoginPr
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
+
+  useEffect(() => {
+    if (initialError) setError(initialError);
+  }, [initialError]);
 
   const authorizedEmails = getAuthorizedEmails();
 
