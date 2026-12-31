@@ -4,6 +4,7 @@ import {
   sendEmailVerification,
   getRedirectResult,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signInWithRedirect,
   signOut,
   updateProfile,
@@ -84,9 +85,30 @@ export async function loginWithEmail(email, password) {
 // "window.open is not a function". O redirect volta para a mesma rota
 // (/admin, /paciente etc.) e o onAuthStateChanged conclui a entrada;
 // a autorização do psicólogo é conferida no App e em processGoogleRedirectResult.
+async function googleSignIn() {
+  // Popup primeiro: não depende de storage de terceiros. Se extensões
+  // quebrarem window.open ou o popup for bloqueado, cai para redirect,
+  // que agora funciona com authDomain na mesma origem (proxy /__/auth).
+  try {
+    const credential = await signInWithPopup(auth, googleProvider);
+    return credential.user;
+  } catch (error) {
+    const code = error?.code || '';
+    const message = String(error?.message || '');
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      message.includes('window.open is not a function')
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw error;
+  }
+}
+
 export async function loginWithGoogle() {
-  await signInWithRedirect(auth, googleProvider);
-  return null;
+  return googleSignIn();
 }
 
 export async function processGoogleRedirectResult() {
@@ -117,8 +139,7 @@ export async function loginPatientWithEmail(email, password) {
 }
 
 export async function loginPatientWithGoogle() {
-  await signInWithRedirect(auth, googleProvider);
-  return null;
+  return googleSignIn();
 }
 
 export async function logoutPsychologist() {
