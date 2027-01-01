@@ -272,6 +272,37 @@ service cloud.firestore {
       allow delete: if isValidId(slotId) && (isPsychologist() || existing().expiresAt <= request.time || (isSignedIn() && (existing().ownerUid == request.auth.uid || existsAfter(/databases/$(database)/documents/occupiedSlots/$(slotId)))));
     }
 
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['type', 'description', 'actorType', 'actorUid', 'createdAt'])
+        && data.keys().hasOnly(['type', 'description', 'actorType', 'actorUid', 'actorLabel', 'details', 'createdAt'])
+        && data.type in [
+          'appointment_created', 'appointment_status_changed', 'appointment_deleted',
+          'meeting_link_updated', 'availability_updated', 'group_saved', 'group_deleted',
+          'clinic_settings_updated', 'patient_registered', 'patient_profile_saved',
+          'admin_login', 'admin_logout'
+        ]
+        && data.description is string
+        && data.description.size() > 0
+        && data.description.size() <= 500
+        && data.actorType in ['admin', 'patient', 'system']
+        && data.actorUid == request.auth.uid
+        && (!('actorLabel' in data) || (data.actorLabel is string && data.actorLabel.size() <= 160))
+        && (!('details' in data) || (data.details is map && data.details.size() <= 20))
+        && data.createdAt == request.time;
+    }
+
+    // Log de registro de atividades: histórico somente leitura para o
+    // psicólogo/admin. Qualquer usuário autenticado pode registrar o
+    // próprio evento (ex.: paciente que agendou), mas ninguém lê o log
+    // além do admin, e registros não podem ser alterados nem apagados
+    // pelo cliente.
+    match /activityLogs/{logId} {
+      allow get: if isValidId(logId) && isPsychologist();
+      allow list: if isPsychologist();
+      allow create: if isValidId(logId) && isSignedIn() && isValidActivityLog(incoming());
+      allow update, delete: if false;
+    }
+
     match /appointments/{appointmentId} {
       allow get: if isValidId(appointmentId) && (isPsychologist() || (isSignedIn() && 'patientUid' in existing() && existing().patientUid == request.auth.uid));
       allow list: if isPsychologist() || (isSignedIn() && 'patientUid' in resource.data && resource.data.patientUid == request.auth.uid);
