@@ -88,6 +88,16 @@ export interface SlotHoldRecord {
   expiresAtMs: number;
 }
 
+export interface ActivityLogRecord {
+  id: string;
+  type: string;
+  description: string;
+  actorType: 'admin' | 'patient' | 'system' | string;
+  actorLabel?: string;
+  details?: Record<string, unknown> | null;
+  createdAtMs?: number | null;
+}
+
 export interface ClinicSettings {
   psychologistName: string;
   crp: string;
