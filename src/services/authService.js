@@ -10,6 +10,7 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase/config';
+import { logActivity } from './activityLogService';
 
 const DEFAULT_ALLOWED_EMAILS = [
   'agenciactrldigital@gmail.com',
@@ -77,6 +78,13 @@ export async function loginWithEmail(email, password) {
     await signOut(auth);
     throw new Error('Este e-mail não possui permissão para acessar a área do psicólogo.');
   }
+  void logActivity({
+    type: 'admin_login',
+    description: `Admin entrou no painel (${credential.user.email || 'e-mail/senha'}).`,
+    actorType: 'admin',
+    actorLabel: credential.user.email || '',
+    details: { method: 'email' },
+  });
   return credential.user;
 }
 
@@ -108,7 +116,17 @@ async function googleSignIn() {
 }
 
 export async function loginWithGoogle() {
-  return googleSignIn();
+  const user = await googleSignIn();
+  if (user && isAuthorizedPsychologist(user)) {
+    void logActivity({
+      type: 'admin_login',
+      description: `Admin entrou no painel (${user.email || 'Google'}).`,
+      actorType: 'admin',
+      actorLabel: user.email || '',
+      details: { method: 'google' },
+    });
+  }
+  return user;
 }
 
 export async function processGoogleRedirectResult() {
@@ -119,6 +137,13 @@ export async function processGoogleRedirectResult() {
     // aviso de conta não autorizada na rota /admin.
     return credential.user;
   }
+  void logActivity({
+    type: 'admin_login',
+    description: `Admin entrou no painel (${credential.user.email || 'Google'}).`,
+    actorType: 'admin',
+    actorLabel: credential.user.email || '',
+    details: { method: 'google-redirect' },
+  });
   return credential.user;
 }
 
@@ -130,6 +155,14 @@ export async function registerPatientWithEmail(email, password, fullName) {
     await updateProfile(credential.user, { displayName: cleanName }).catch(() => {});
   }
   sendEmailVerification(credential.user).catch(() => {});
+  void logActivity({
+    type: 'patient_registered',
+    description: cleanName
+      ? `Novo paciente se cadastrou: ${cleanName}.`
+      : 'Novo paciente se cadastrou.',
+    actorType: 'patient',
+    actorLabel: cleanName,
+  });
   return credential.user;
 }
 
@@ -143,6 +176,21 @@ export async function loginPatientWithGoogle() {
 }
 
 export async function logoutPsychologist() {
+  // Registra a saída antes de deslogar, mas com teto de espera curto:
+  // o log nunca pode travar o logout.
+  try {
+    await Promise.race([
+      logActivity({
+        type: 'admin_logout',
+        description: `Admin saiu do painel (${auth.currentUser?.email || 'sessão admin'}).`,
+        actorType: 'admin',
+        actorLabel: auth.currentUser?.email || '',
+      }),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  } catch {
+    // logActivity já não lança; isto é só uma segunda trava.
+  }
   await signOut(auth);
 }
 

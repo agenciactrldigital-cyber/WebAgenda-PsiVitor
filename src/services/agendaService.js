@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { handleFirestoreError, OperationType } from '../firebase/errors';
+import { logActivity } from './activityLogService';
 
 export const HOLD_DURATION_MS = 30 * 60 * 1000;
 const PENDING_BOOKING_STORAGE_KEY = 'psi_vitor_pending_booking_v1';
@@ -263,6 +264,108 @@ export function subscribeAvailability(onData, onError) {
   );
 }
 
+const APPOINTMENT_STATUS_LABELS_PT = {
+  pending: 'Pendente',
+  confirmed: 'Confirmada',
+  completed: 'Concluída',
+  cancelled: 'Cancelada',
+  rescheduled: 'Reagendada',
+};
+
+const WEEKDAY_NAMES_PT = [
+  'domingo',
+  'segunda-feira',
+  'terça-feira',
+  'quarta-feira',
+  'quinta-feira',
+  'sexta-feira',
+  'sábado',
+];
+
+function weekdayNames(days) {
+  return (Array.isArray(days) ? days : [])
+    .map((day) => WEEKDAY_NAMES_PT[day])
+    .filter(Boolean)
+    .join(', ');
+}
+
+/**
+ * Descreve em português o que mudou na disponibilidade, comparando o
+ * documento anterior com o novo payload. Serve só para o log de
+ * registro; qualquer falha aqui não pode afetar o salvamento.
+ */
+function describeAvailabilityChange(previous, payload) {
+  const parts = [];
+  try {
+    const prevDays = Array.isArray(previous?.weeklyDays) ? previous.weeklyDays : null;
+    if (prevDays) {
+      const opened = payload.weeklyDays.filter((day) => !prevDays.includes(day));
+      const closed = prevDays.filter((day) => !payload.weeklyDays.includes(day));
+      if (opened.length > 0) parts.push(`abriu a agenda para ${weekdayNames(opened)}`);
+      if (closed.length > 0) parts.push(`fechou a agenda para ${weekdayNames(closed)}`);
+    } else if (payload.weeklyDays.length > 0) {
+      parts.push(`agenda aberta para ${weekdayNames(payload.weeklyDays)}`);
+    }
+
+    const prevBlocked = Array.isArray(previous?.blockedDates) ? previous.blockedDates : [];
+    const newlyBlocked = payload.blockedDates.filter((date) => !prevBlocked.includes(date));
+    const unblocked = prevBlocked.filter((date) => !payload.blockedDates.includes(date));
+    if (newlyBlocked.length > 0) {
+      parts.push(`bloqueou ${newlyBlocked.map((d) => formatShortDatePtBr(d)).join(', ')}`);
+    }
+    if (unblocked.length > 0) {
+      parts.push(`desbloqueou ${unblocked.map((d) => formatShortDatePtBr(d)).join(', ')}`);
+    }
+
+    const prevOverrides =
+      previous?.dateOverrides && typeof previous.dateOverrides === 'object'
+        ? previous.dateOverrides
+        : {};
+    const overrideDates = Object.keys(payload.dateOverrides || {}).sort();
+    const changedOverrides = overrideDates.filter(
+      (date) =>
+        JSON.stringify([...(payload.dateOverrides[date] || [])].sort()) !==
+        JSON.stringify([...(prevOverrides[date] || [])].sort())
+    );
+    const removedOverrides = Object.keys(prevOverrides).filter(
+      (date) => !overrideDates.includes(date)
+    );
+    if (changedOverrides.length > 0) {
+      parts.push(
+        `ajustou horários especiais em ${changedOverrides
+          .map((d) => formatShortDatePtBr(d))
+          .join(', ')}`
+      );
+    }
+    if (removedOverrides.length > 0) {
+      parts.push(
+        `removeu horários especiais de ${removedOverrides
+          .map((d) => formatShortDatePtBr(d))
+          .join(', ')}`
+      );
+    }
+
+    if (
+      typeof previous?.sessionDuration === 'number' &&
+      previous.sessionDuration !== payload.sessionDuration
+    ) {
+      parts.push(
+        `duração da sessão de ${previous.sessionDuration} para ${payload.sessionDuration} min`
+      );
+    }
+  } catch {
+    // Descrição do log é acessória; nunca quebra o salvamento.
+  }
+
+  if (parts.length === 0) {
+    const days = weekdayNames(payload.weeklyDays);
+    return days
+      ? `Admin salvou a disponibilidade da agenda (dias abertos: ${days}).`
+      : 'Admin salvou a disponibilidade da agenda.';
+  }
+  return `Admin atualizou a disponibilidade: ${parts.join('; ')}.`;
+}
+
 export async function saveAvailability(availabilityData) {
   const ref = doc(db, 'availability', 'default');
   const cleanWeeklyDays = [...new Set(availabilityData.weeklyDays)].sort((a, b) => a - b);
@@ -288,11 +391,33 @@ export async function saveAvailability(availabilityData) {
     modalities: ['online'],
     updatedAt: serverTimestamp(),
   };
+  // Leitura do estado anterior só para descrever a mudança no log.
+  // Se falhar, o salvamento segue normalmente.
+  let previousAvailability = null;
+  try {
+    const previousSnap = await getDoc(ref);
+    if (previousSnap.exists()) previousAvailability = previousSnap.data();
+  } catch {
+    previousAvailability = null;
+  }
+
   try {
     await setDoc(ref, payload, { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'availability/default');
   }
+
+  void logActivity({
+    type: 'availability_updated',
+    description: describeAvailabilityChange(previousAvailability, payload),
+    actorType: 'admin',
+    details: {
+      weeklyDays: payload.weeklyDays,
+      blockedDates: payload.blockedDates,
+      overrideDates: Object.keys(payload.dateOverrides || {}).sort(),
+      sessionDuration: payload.sessionDuration,
+    },
+  });
 }
 
 export function subscribeOccupiedSlots(onData, onError) {
@@ -590,6 +715,15 @@ export async function savePatientProfile(uid, profileInput, isExistingProfile = 
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `patients/${uid}`);
   }
+
+  void logActivity({
+    type: 'patient_profile_saved',
+    description: isExistingProfile
+      ? `Paciente ${payload.fullName} atualizou o cadastro.`
+      : `Paciente ${payload.fullName} concluiu o cadastro.`,
+    actorType: 'patient',
+    actorLabel: payload.fullName,
+  });
 }
 
 export function subscribeAllPatients(onData, onError) {
@@ -733,6 +867,14 @@ export async function createAppointmentRequest({
     handleFirestoreError(error, OperationType.WRITE, 'appointments');
   }
 
+  void logActivity({
+    type: 'appointment_created',
+    description: `Paciente ${cleanName} agendou horário para ${formatShortDatePtBr(date)} às ${timeSlot}.`,
+    actorType: 'patient',
+    actorLabel: cleanName,
+    details: { appointmentId: appointmentRef.id, date, timeSlot },
+  });
+
   return {
     id: appointmentRef.id,
     date,
@@ -811,6 +953,26 @@ export async function updateAppointmentStatus(appointment, nextStatus, meetingLi
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `appointments/${appointment.id}`);
   }
+
+  const statusLabel = APPOINTMENT_STATUS_LABELS_PT[nextStatus] || nextStatus;
+  const previousLabel =
+    APPOINTMENT_STATUS_LABELS_PT[appointment.status] || appointment.status || '';
+  void logActivity({
+    type: 'appointment_status_changed',
+    description:
+      `Admin alterou o agendamento de ${appointment.patientName || 'paciente'} ` +
+      `(${formatShortDatePtBr(appointment.date)} às ${appointment.timeSlot})` +
+      `${previousLabel ? ` de ${previousLabel}` : ''} para ${statusLabel}` +
+      `${meetingLink !== undefined ? ', com atualização do link da sala' : ''}.`,
+    actorType: 'admin',
+    details: {
+      appointmentId: appointment.id,
+      date: appointment.date,
+      timeSlot: appointment.timeSlot,
+      fromStatus: appointment.status || '',
+      toStatus: nextStatus,
+    },
+  });
 }
 
 export async function updateAppointmentMeetingLink(appointmentId, meetingLink) {
@@ -823,6 +985,13 @@ export async function updateAppointmentMeetingLink(appointmentId, meetingLink) {
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `appointments/${appointmentId}`);
   }
+
+  void logActivity({
+    type: 'meeting_link_updated',
+    description: 'Admin atualizou o link da sala virtual de um agendamento.',
+    actorType: 'admin',
+    details: { appointmentId },
+  });
 }
 
 export async function deleteAppointment(appointment) {
@@ -834,6 +1003,19 @@ export async function deleteAppointment(appointment) {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `appointments/${appointment.id}`);
   }
+
+  void logActivity({
+    type: 'appointment_deleted',
+    description:
+      `Admin removeu o agendamento de ${appointment.patientName || 'paciente'} ` +
+      `(${formatShortDatePtBr(appointment.date)} às ${appointment.timeSlot}) e liberou o horário.`,
+    actorType: 'admin',
+    details: {
+      appointmentId: appointment.id,
+      date: appointment.date,
+      timeSlot: appointment.timeSlot,
+    },
+  });
 }
 
 export function subscribeGroups(onData, onError) {
@@ -881,10 +1063,22 @@ export async function saveGroup(group) {
   try {
     if (group.id && !group.isFallback) {
       await setDoc(doc(db, 'groups', group.id), payload, { merge: true });
+      void logActivity({
+        type: 'group_saved',
+        description: `Admin atualizou o grupo "${payload.title}" (${payload.active ? 'ativo' : 'oculto'}).`,
+        actorType: 'admin',
+        details: { groupId: group.id, active: payload.active },
+      });
       return group.id;
     }
 
     const created = await addDoc(collection(db, 'groups'), payload);
+    void logActivity({
+      type: 'group_saved',
+      description: `Admin criou o grupo "${payload.title}" (${payload.active ? 'ativo' : 'oculto'}).`,
+      actorType: 'admin',
+      details: { groupId: created.id, active: payload.active },
+    });
     return created.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'groups');
@@ -892,7 +1086,22 @@ export async function saveGroup(group) {
 }
 
 export async function deleteGroup(groupId) {
+  let groupTitle = '';
+  try {
+    const snap = await getDoc(doc(db, 'groups', groupId));
+    if (snap.exists()) groupTitle = String(snap.data()?.title || '');
+  } catch {
+    groupTitle = '';
+  }
   await deleteDoc(doc(db, 'groups', groupId));
+  void logActivity({
+    type: 'group_deleted',
+    description: groupTitle
+      ? `Admin removeu o grupo "${groupTitle}".`
+      : 'Admin removeu um grupo.',
+    actorType: 'admin',
+    details: { groupId },
+  });
 }
 
 export function subscribeClinicSettings(onData, onError) {
@@ -967,6 +1176,12 @@ export async function saveClinicSettings(settingsData) {
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'settings/clinic');
   }
+
+  void logActivity({
+    type: 'clinic_settings_updated',
+    description: 'Admin atualizou as configurações do psicólogo e do atendimento.',
+    actorType: 'admin',
+  });
 }
 
 export async function seedInitialFirestoreData() {
