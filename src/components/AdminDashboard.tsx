@@ -36,7 +36,12 @@ import {
   updateAppointmentStatus,
 } from '../services/agendaService';
 import { logoutPsychologist } from '../services/authService';
+import {
+  ACTIVITY_EVENT_LABELS,
+  subscribeActivityLogs,
+} from '../services/activityLogService';
 import type {
+  ActivityLogRecord,
   AppointmentRecord,
   AppointmentStatus,
   AvailabilityConfig,
@@ -61,6 +66,7 @@ type AdminTab =
   | 'blocks'
   | 'groups'
   | 'settings'
+  | 'logs'
   | 'deploy';
 
 const WEEKDAYS = [
@@ -124,7 +130,7 @@ const STATUS_META: Record<
 };
 
 const FIRESTORE_RULES_SNIPPET = `// Regras completas e atualizadas em firestore.rules na raiz do projeto
-// Coleções protegidas: availability, settings, groups, patients, occupiedSlots, slotHolds, appointments`;
+// Coleções protegidas: availability, settings, groups, patients, occupiedSlots, slotHolds, appointments, activityLogs`;
 
 export function AdminDashboard({
   user,
@@ -141,6 +147,11 @@ export function AdminDashboard({
   const [patients, setPatients] = useState<PatientProfile[]>([]);
   const [loadingPatients, setLoadingPatients] = useState(true);
   const [patientSearch, setPatientSearch] = useState('');
+
+  const [activityLogs, setActivityLogs] = useState<ActivityLogRecord[]>([]);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [logTypeFilter, setLogTypeFilter] = useState<string>('all');
 
   const [drawerContext, setDrawerContext] = useState<{
     patient: PatientProfile | null;
@@ -275,6 +286,34 @@ export function AdminDashboard({
       unsubPatients();
     };
   }, []);
+
+  // Log de registro: assina somente com a aba aberta. Se a leitura
+  // falhar (ex.: regras ainda não publicadas), só esta aba mostra o
+  // erro; o restante do painel segue funcionando.
+  useEffect(() => {
+    if (activeTab !== 'logs') return;
+    setLoadingLogs(true);
+    const unsubLogs = subscribeActivityLogs(
+      (list: ActivityLogRecord[]) => {
+        setActivityLogs(list);
+        setLoadingLogs(false);
+        setLogsError(null);
+      },
+      (errMsg: string) => {
+        setLogsError(errMsg);
+        setLoadingLogs(false);
+      }
+    );
+    return () => unsubLogs();
+  }, [activeTab]);
+
+  const filteredActivityLogs = useMemo(
+    () =>
+      logTypeFilter === 'all'
+        ? activityLogs
+        : activityLogs.filter((log) => log.type === logTypeFilter),
+    [activityLogs, logTypeFilter]
+  );
 
   const showSuccess = (msg: string) => {
     setFeedbackError(null);
@@ -736,6 +775,7 @@ export function AdminDashboard({
             { id: 'blocks', label: `Bloqueios (${blockedDates.length})` },
             { id: 'groups', label: 'Grupo Online' },
             { id: 'settings', label: 'Configurações' },
+            { id: 'logs', label: 'Log de registro' },
             { id: 'deploy', label: 'Vercel & Firebase' },
           ].map((tab) => {
             const active = activeTab === tab.id;
@@ -1991,6 +2031,93 @@ export function AdminDashboard({
               </div>
             </div>
           </form>
+        )}
+
+        {/* TAB: LOG DE REGISTRO */}
+        {activeTab === 'logs' && (
+          <div className="mt-6 space-y-6">
+            <div className="rounded-2xl border border-[#E2D9CB] bg-[#FFFDF9] p-6 space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-xl font-medium text-[#2C241E]">
+                    Log de registro
+                  </h2>
+                  <p className="mt-1 text-sm text-[#665B50]">
+                    Histórico das atividades da web agenda: agendamentos, abertura e
+                    fechamento de dias/horários, bloqueios e ações do painel. Mostrando
+                    os 200 registros mais recentes, do mais novo para o mais antigo.
+                  </p>
+                </div>
+                <label className="text-xs font-medium text-[#52473D]">
+                  Filtrar por tipo
+                  <select
+                    value={logTypeFilter}
+                    onChange={(e) => setLogTypeFilter(e.target.value)}
+                    className="mt-1 block min-h-[42px] rounded-lg border border-[#D4C8B6] bg-[#FFFDF9] px-3 text-sm text-[#2C241E]"
+                  >
+                    <option value="all">Todos os eventos</option>
+                    {Object.entries(ACTIVITY_EVENT_LABELS).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {loadingLogs && (
+                <p className="text-sm text-[#665B50]">Carregando registros...</p>
+              )}
+
+              {logsError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[#E5BABA] bg-[#FDF2F2] px-4 py-3 text-sm text-[#7A2727]"
+                >
+                  {logsError}
+                </div>
+              )}
+
+              {!loadingLogs && !logsError && filteredActivityLogs.length === 0 && (
+                <p className="text-sm text-[#665B50]">
+                  Nenhum registro ainda
+                  {logTypeFilter !== 'all' ? ' para este tipo de evento' : ''}. As
+                  próximas atividades da agenda aparecem aqui automaticamente.
+                </p>
+              )}
+
+              {filteredActivityLogs.length > 0 && (
+                <ul className="divide-y divide-[#EFE4D2]">
+                  {filteredActivityLogs.map((log) => (
+                    <li key={log.id} className="py-3">
+                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                        <span className="font-mono-tabular text-xs text-[#665B50]">
+                          {log.createdAtMs
+                            ? new Intl.DateTimeFormat('pt-BR', {
+                                day: '2-digit',
+                                month: '2-digit',
+                                year: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              }).format(new Date(log.createdAtMs))
+                            : 'agora'}
+                        </span>
+                        <span className="rounded-md border border-[#E2D9CB] bg-[#F6F2EA] px-2 py-0.5 text-[11px] font-medium text-[#52473D]">
+                          {ACTIVITY_EVENT_LABELS[
+                            log.type as keyof typeof ACTIVITY_EVENT_LABELS
+                          ] || log.type}
+                        </span>
+                        {log.actorLabel && (
+                          <span className="text-xs text-[#665B50]">{log.actorLabel}</span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-sm text-[#2C241E]">{log.description}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
         )}
 
         {/* TAB 7: VERCEL & FIREBASE GUIDE */}
